@@ -59,10 +59,10 @@ def add_chapter_heading(doc, num_str, title, page_break=True):
     txt = f"CHAPTER {num_str}: {title.upper()}" if num_str else title.upper()
     p = add_p(doc, txt, bold=True, size=15, color=NAVY_RGB,
               align=WD_ALIGN_PARAGRAPH.LEFT, space_before=4, space_after=10, line_spacing=1.2)
-    # Subtle bottom border under chapter heading
+    # Subtle bottom border under chapter heading (must appear before spacing/jc in w:pPr)
     pPr = p._p.get_or_add_pPr()
     pBdr = parse_xml(f'<w:pBdr {nsdecls("w")}><w:bottom w:val="single" w:sz="8" w:space="4" w:color="{NAVY_HEX}"/></w:pBdr>')
-    pPr.append(pBdr)
+    pPr.insert(0, pBdr)
     return p
 
 
@@ -114,7 +114,11 @@ def set_table_borders(table, color_hex="CBD5E1"):
         f'<w:insideV w:val="single" w:sz="4" w:space="0" w:color="{color_hex}"/>'
         f'</w:tblBorders>'
     )
-    tblPr.append(borders)
+    tblLook = tblPr.find(qn("w:tblLook"))
+    if tblLook is not None:
+        tblLook.addprevious(borders)
+    else:
+        tblPr.append(borders)
 
 
 def add_styled_table(doc, headers, rows, caption=None, highlight_last=False, col_widths=None):
@@ -179,9 +183,61 @@ def add_figure(doc, filename, caption, width_in=6.1):
           align=WD_ALIGN_PARAGRAPH.CENTER, space_before=0, space_after=8)
 
 
+def create_clean_document():
+    """Creates a clean A4 document matching Fotmat_headerand footer.docx's exact
+    margins, font, and 'Department of AI & ML, BGSCET     Page X | Y' footer,
+    without the corrupted 12KB binary blob in the original footer1.xml."""
+    doc = docx.Document()
+    sec = doc.sections[0]
+    sec.page_width = Inches(8.27)
+    sec.page_height = Inches(11.69)
+    sec.left_margin = Inches(0.98)
+    sec.right_margin = Inches(0.59)
+    sec.top_margin = Inches(0.59)
+    sec.bottom_margin = Inches(0.59)
+
+    # Set default Normal font to Times New Roman 12pt
+    normal = doc.styles["Normal"]
+    normal.font.name = "Times New Roman"
+    normal.font.size = Pt(12)
+
+    # Build clean institutional footer with dynamic PAGE and NUMPAGES fields
+    ftr = sec.footer
+    fp = ftr.paragraphs[0]
+    fp.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    # Add right-aligned tab stop at printable width (8.27 - 0.98 - 0.59 = 6.70 in)
+    from docx.enum.text import WD_TAB_ALIGNMENT
+    fp.paragraph_format.tab_stops.add_tab_stop(Inches(6.70), WD_TAB_ALIGNMENT.RIGHT)
+
+    def add_f_run(txt, bold=False):
+        r = fp.add_run(txt)
+        r.font.name = "Times New Roman"
+        r.font.size = Pt(10)
+        r.bold = bold
+        return r
+
+    def add_field(field_name):
+        r = fp.add_run()
+        r.font.name = "Times New Roman"
+        r.font.size = Pt(10)
+        fldChar1 = parse_xml(r'<w:fldChar %s w:fldCharType="begin"/>' % nsdecls('w'))
+        instrText = parse_xml(r'<w:instrText %s xml:space="preserve"> %s </w:instrText>' % (nsdecls('w'), field_name))
+        fldChar2 = parse_xml(r'<w:fldChar %s w:fldCharType="separate"/>' % nsdecls('w'))
+        fldChar3 = parse_xml(r'<w:fldChar %s w:fldCharType="end"/>' % nsdecls('w'))
+        r._r.append(fldChar1)
+        r._r.append(instrText)
+        r._r.append(fldChar2)
+        r._r.append(fldChar3)
+
+    add_f_run("Department of AI & ML, BGSCET\tPage ")
+    add_field("PAGE")
+    add_f_run(" | ")
+    add_field("NUMPAGES")
+    return doc
+
+
 def build_report():
-    doc = docx.Document(FORMAT_DOCX)
-    clear_body(doc)
+    doc = create_clean_document()
 
     # ==================================================================
     # COVER / TITLE BLOCK
@@ -616,8 +672,13 @@ def build_report():
     doc.save(OUT_DOWNLOADS)
     print(f"Saved filled report to Downloads: {OUT_DOWNLOADS}")
     OUT_REPO.parent.mkdir(parents=True, exist_ok=True)
-    doc.save(OUT_REPO)
-    print(f"Saved filled report to Repo:      {OUT_REPO}")
+    try:
+        doc.save(OUT_REPO)
+        print(f"Saved filled report to Repo:      {OUT_REPO}")
+    except PermissionError:
+        alt = OUT_REPO.with_name(OUT_REPO.stem + "_v2" + OUT_REPO.suffix)
+        doc.save(alt)
+        print(f"Saved filled report to Repo:      {alt}")
 
 
 if __name__ == "__main__":
