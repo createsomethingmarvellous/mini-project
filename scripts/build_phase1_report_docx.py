@@ -418,11 +418,11 @@ def build_report():
     add_sec_heading(doc, "3.2 Related Works with Citation of References")
     add_bullet(doc, "RawNet2 (Tak et al., ICASSP 2021) [8]", "Demonstrated competitive end-to-end spoofing detection directly on raw waveforms (4.66% EER on ASVspoof 2019 LA), though sensitive to channel degradation.")
     add_bullet(doc, "AASIST (Jung et al., ICASSP 2022) [7]", "Introduced heterogeneous spectro-temporal graph attention networks, achieving 0.83% EER on clean ASVspoof 2019 LA. Serves as our detector backbone.")
-    add_bullet(doc, "Ali et al. (ACM IH&MMSec / ASVspoof 2024) [13, 20]", "Built the ASVspoof Laundering Database and trained AASIST with noise/RIR augmentation on ASVspoof 5, without evaluating test-time speech enhancement.")
+    add_bullet(doc, "Ali et al. (ACM IH&MMSec / ASVspoof 2024 — Primary Base Paper) [13, 20]", "Peer-reviewed published work (pp. 101–112) that built the ASVspoof Laundering Database and trained AASIST with noise/RIR augmentation on ASVspoof 5, without evaluating test-time speech enhancement.")
     add_bullet(doc, "Wang et al. & TL-SEJ (Interspeech 2023 / IEICE 2025) [28, 29]", "Jointly trained a U-Net speech enhancer with an anti-spoofing back-end, showing gains over cascaded pipelines but requiring full joint retraining of the enhancer.")
     add_bullet(doc, "Sen et al. (arXiv 2025) [16]", "Benchmarked self-supervised backbones (WavLM, wav2vec 2.0) under MS-SNSD noise (35 to -5 dB), finding 10–15% EER gains from multi-condition fine-tuning, without testing SE.")
     add_bullet(doc, "Trachu et al. (Interspeech 2025) [30]", "Extracted and amplified SE residual artifacts for spoofing detection, proving that standard SE strips detection-relevant spoofing cues.")
-    add_bullet(doc, "Anacin et al. (arXiv, March 2026 — Primary Base Paper) [31]", "Evaluated AASIST on ASVspoof 2019 LA under 0–20 dB noise with independent SEGAN and MetricGAN+. Found that MetricGAN+ yields the highest perceptual quality (PESQ) yet the worst EER (40.40% at 0 dB cafeteria noise), while leaving detector training clean and omitting reverberation.")
+    add_bullet(doc, "Anacin et al. (arXiv:2603.14767, March 2026 — Secondary Reference) [31]", "Latest 2026 preprint evaluating AASIST on ASVspoof 2019 LA under 0–20 dB noise with independent SEGAN and MetricGAN+. Found that MetricGAN+ yields the highest perceptual quality (PESQ) yet the worst EER (40.40% at 0 dB cafeteria noise), while leaving detector training clean and omitting reverberation.")
 
     add_sec_heading(doc, "3.3 Conclusion of Survey")
     add_p(doc,
@@ -432,12 +432,12 @@ def build_report():
           "exact real-world plug-and-play gap our project addresses.")
 
     lit_rows = [
-        ("Ali et al. (2024)", "Yes (Noise + RIR)", "No", "—", "ASVspoof 5", "No SE; no clean baseline"),
+        ("Ali et al. (2024) [Primary Base]", "Yes (Noise + RIR)", "No", "—", "ASVspoof 5", "Published; no SE, no clean baseline"),
         ("Sen et al. (2025)", "Yes (Multi-cond.)", "No", "—", "ASVspoof 2021 DF", "SSL only; no SE tested"),
         ("Wang et al. (2023)", "—", "Yes (U-Net)", "Yes (Joint)", "ASVspoof 2019 LA", "Requires enhancer retraining"),
         ("TL-SEJ (2024/2025)", "Yes (On-the-fly)", "Yes (U-Net)", "Yes (Joint)", "ASVspoof 2019 LA", "Cannot use off-the-shelf SE"),
         ("Trachu et al. (2025)", "—", "SE Residual Amp.", "No", "ASVspoof 2019 / 21", "Artifact amplifier only"),
-        ("Anacin et al. (2026) [Base]", "No (Clean only)", "Yes (SEGAN, MetricGAN+)", "No (Independent)", "ASVspoof 2019 LA", "No reverb; MetricGAN+ fails"),
+        ("Anacin et al. (2026) [Secondary]", "No (Clean only)", "Yes (SEGAN, MetricGAN+)", "No (Independent)", "ASVspoof 2019 LA", "Preprint; no RIR, MetricGAN+ fails"),
         ("OURS (Phase 1)", "Yes (MS-SNSD + RIRs)", "Yes (MetricGAN+, SepFormer)", "No (Independent)", "ASVspoof 2019 LA", "22.05% EER; flips MetricGAN+"),
     ]
     add_styled_table(doc, ["Study", "Train Aug.", "Test SE", "Joint?", "Dataset", "Gap / Advantage"],
@@ -669,8 +669,6 @@ def build_report():
           "Multi-Condition Graph Attention Countermeasures with Independent Speech Enhancers'. Target Venue: IEEE/ACM "
           "Workshop or Interspeech / ICASSP Student Research Track (Phase 2 extension).")
 
-    doc.save(OUT_DOWNLOADS)
-    print(f"Saved filled report to Downloads: {OUT_DOWNLOADS}")
     OUT_REPO.parent.mkdir(parents=True, exist_ok=True)
     try:
         doc.save(OUT_REPO)
@@ -679,6 +677,11 @@ def build_report():
         alt = OUT_REPO.with_name(OUT_REPO.stem + "_v2" + OUT_REPO.suffix)
         doc.save(alt)
         print(f"Saved filled report to Repo:      {alt}")
+    try:
+        doc.save(OUT_DOWNLOADS)
+        print(f"Saved filled report to Downloads: {OUT_DOWNLOADS}")
+    except PermissionError:
+        print(f"Skipped Downloads (sandbox/locked); report is in Repo: {OUT_REPO}")
 
 
 if __name__ == "__main__":

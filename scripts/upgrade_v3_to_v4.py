@@ -143,9 +143,9 @@ def update_slide_4(slide):
         ("AASIST (Jung et al., ICASSP 2022)",
          "Spectro-temporal heterogeneous graph attention network on raw waveforms",
          "0.83% EER on clean ASVspoof 2019 LA; standard detector baseline, but degrades sharply under noise"),
-        ("Ali et al. (ACM IH&MMSec / ASVspoof 2024)",
+        ("Ali et al. (ACM IH&MMSec / ASVspoof 2024) — Base Paper",
          "ASVspoof Laundering DB & +9x noise/RIR/codec augmentation for AASIST",
-         "Proved noise & reverb break CMs; tested augmentation on ASVspoof 5 without test-time SE"),
+         "Peer-reviewed (pp. 101–112); proved noise & reverb break CMs, but no test-time SE evaluated"),
         ("Wang et al. / TL-SEJ (2023 / IEICE 2025)",
          "U-Net speech enhancement jointly optimized with anti-spoofing back-end",
          "Outperforms cascaded SE+CM, but requires expensive joint retraining of the enhancer"),
@@ -155,16 +155,16 @@ def update_slide_4(slide):
         ("Trachu et al. (Interspeech, 2025)",
          "Extracts & amplifies SE residual artifacts for spoofing detection",
          "Up to 44.4% relative gain; proves SE removes detection-relevant spoofing cues"),
-        ("Anacin et al. (arXiv, March 2026) — Base Paper",
+        ("Anacin et al. (arXiv:2603.14767, March 2026) — Secondary",
          "Independent off-the-shelf SE (MetricGAN+, SEGAN) on noisy ASVspoof 2019 LA",
-         "MetricGAN+ gives best PESQ but worst EER (40.4% at 0 dB); training kept clean, no reverb"),
+         "Latest 2026 preprint; MetricGAN+ gives best PESQ but worst EER (40.4% at 0 dB); clean train, no RIR"),
     ]
 
     for c, h in enumerate(headers):
         style_cell(table.cell(0, c), h, font_size=11, bold=True, color=WHITE, bg_color=NAVY, align=PP_ALIGN.LEFT)
 
     for r_idx, row in enumerate(rows):
-        is_base = (r_idx == 5)
+        is_base = (r_idx == 1)
         bg = GOLD_BG if is_base else (ROW_ALT if r_idx % 2 == 1 else WHITE)
         for c_idx, val in enumerate(row):
             bld = (c_idx == 0) or is_base
@@ -174,7 +174,7 @@ def update_slide_4(slide):
     # Bottom caption
     tb = slide.shapes.add_textbox(Inches(0.65), Inches(6.55), Inches(12.03), Inches(0.4))
     p = tb.text_frame.paragraphs[0]
-    p.text = "Compiled from our Literature Survey (docs/literature_survey.md): prior work either omits test-time SE, keeps training clean, or requires joint SE retraining."
+    p.text = "Compiled from our Literature Survey (docs/literature_survey.md): Primary Base Paper is peer-reviewed Ali et al. (2024); Secondary is Anacin et al. (2026)."
     p.font.name = FONT_MAIN
     p.font.size = Pt(10)
     p.font.italic = True
@@ -182,8 +182,8 @@ def update_slide_4(slide):
 
     slide.notes_slide.notes_text_frame.text = (
         "Slide 4 summarizes the key prior work from our literature survey, moving from the clean AASIST baseline (2022) "
-        "to recent 2024-2026 studies on acoustic laundering and speech enhancement. Notice the two closest anchors: "
-        "Ali et al. (2024) for laundering augmentation, and Anacin et al. (March 2026) as our primary base paper."
+        "to recent 2024-2026 studies on acoustic laundering and speech enhancement. Our official peer-reviewed Primary Base Paper "
+        "is Ali et al. (ACM IH&MMSec / ASVspoof 2024), supported by the latest 2026 preprint Anacin et al. as our Secondary Reference."
     )
 
 
@@ -192,29 +192,28 @@ def update_slide_5(slide):
     # Update header title on Slide 5
     for sh in slide.shapes:
         if sh.has_text_frame and "Base Paper Insights" in sh.text_frame.text:
-            sh.text_frame.paragraphs[0].text = "Base Paper (2026) Insights & Our Phase 1 Upgrade"
+            sh.text_frame.paragraphs[0].text = "Base Paper (2024, Published) & Secondary (2026) Insights"
 
-    # Left Card: Primary Base Paper (Anacin et al., March 2026)
+    # Left Card: Primary Base Paper (Ali et al., 2024 - Published)
     add_bullet_card(
         slide, Inches(0.65), Inches(1.38), Inches(5.85), Inches(5.49),
-        "Primary Base Paper: Anacin et al. (arXiv, March 2026)",
+        "Primary Base Paper: Ali et al. (2024, Peer-Reviewed)",
         [
-            ("Exact Experimental Match", "Evaluates AASIST on ASVspoof 2019 LA corrupted with babble & cafeteria noise at 0–20 dB SNR."),
-            ("Off-the-Shelf SE Tested", "Uses independent test-time enhancers (SEGAN & SpeechBrain MetricGAN+) without retraining."),
-            ("Key Paradox Found", "MetricGAN+ achieves the highest perceptual quality (PESQ/SRMR) but the WORST EER (e.g. 40.40% at 0 dB cafeteria noise vs 42.58% noisy)."),
-            ("Clean-Training Limitation", "Explicitly leaves AASIST training data untouched (clean-only) and excludes room reverberation (RIRs)."),
-            ("Why It Is Our Best Anchor", "Same dataset (ASVspoof 2019 LA), same detector (AASIST), same enhancer (MetricGAN+), enabling direct apple-to-apple comparison.")
+            ("Published Venue", "Proc. ACM IH&MMSec 2024 (pp. 101–112) & Proc. ASVspoof 2024 Workshop."),
+            ("Laundering Threat Defined", "Built the ASVspoof Laundering Database and proved SOTA CMs collapse under additive noise and room reverberation."),
+            ("Augmentation Recipe", "Trained AASIST with reverberation (RIRs) and additive noises (0, 10, 20 dB) to restore robustness."),
+            ("Research Gap Left Open", "No test-time speech enhancement (SE) was evaluated, and no clean/unaugmented baseline was compared in the same paper.")
         ],
         accent_color=GOLD, bg_color=GOLD_BG
     )
 
-    # Right Top Card: Secondary Anchor (Ali et al., 2024)
+    # Right Top Card: Secondary Reference (Anacin et al., 2026 Preprint)
     add_bullet_card(
         slide, Inches(6.83), Inches(1.38), Inches(5.85), Inches(2.55),
-        "Secondary Anchor: Ali et al. (ASVspoof 2024)",
+        "Secondary Reference: Anacin et al. (arXiv, March 2026)",
         [
-            ("Laundering Augmentation", "Trained AASIST with reverberation (RIRs) and additive noises (0, 10, 20 dB) on ASVspoof 5."),
-            ("Limitation", "No test-time speech enhancement evaluated, and no clean/unaugmented baseline reported in the same paper.")
+            ("Independent SE Benchmark", "Tests ASVspoof 2019 LA + AASIST + MetricGAN+/SEGAN at 0–20 dB; finds MetricGAN+ yields highest PESQ but worst EER (40.40% at 0 dB)."),
+            ("Limitation", "Latest 2026 preprint, but keeps detector training clean (no noise/RIR augmentation) and omits reverberation.")
         ],
         accent_color=ROYAL_BLUE, bg_color=WHITE
     )
@@ -222,19 +221,19 @@ def update_slide_5(slide):
     # Right Bottom Card: Our Upgrade
     add_bullet_card(
         slide, Inches(6.83), Inches(4.13), Inches(5.85), Inches(2.74),
-        "Our Phase 1 Upgrade Over Anacin et al. (2026)",
+        "Our Phase 1 Upgrade (Bridging 2024 + 2026)",
         [
-            ("Noise + Reverb Training", "We train Model B with +30% MS-SNSD noise & OpenSLR RIRs across 3 seeds (42, 123, 2024)."),
-            ("Modern Transformer SE", "We add SpeechBrain SepFormer alongside MetricGAN+ across 30,000+ eval files."),
+            ("Noise + Reverb Training", "Extends Ali et al. (2024) on ASVspoof 2019 LA with +30% MS-SNSD noise & OpenSLR RIRs across 3 seeds (42, 123, 2024)."),
+            ("Independent SE Pairing", "Adds SpeechBrain MetricGAN+ & SepFormer across 30,000+ eval files without joint enhancer retraining."),
             ("Reverses MetricGAN+ Failure", "Model B + MetricGAN+ cuts 0 dB EER from 39.73% (Model A) to 28.00% (22.05% avg across SNRs).")
         ],
         accent_color=GREEN, bg_color=GREEN_BG
     )
 
     slide.notes_slide.notes_text_frame.text = (
-        "Our primary base paper is Anacin et al. (March 2026), which uses the exact same ASVspoof 2019 LA dataset, "
-        "AASIST detector, and MetricGAN+ enhancer at 0 to 20 dB SNR. However, Anacin et al. kept training clean and "
-        "omitted reverberation. We upgrade their setup by training Model B with noise and RIRs across 3 seeds and adding SepFormer."
+        "Our official peer-reviewed Primary Base Paper is Ali et al. (2024) from ACM IH&MMSec and the ASVspoof 2024 Workshop, "
+        "which established the acoustic laundering threat and noise+RIR augmentation for AASIST. Our Secondary Reference is the "
+        "latest 2026 preprint Anacin et al., which tested independent MetricGAN+ on clean AASIST. Our Phase 1 project bridges both."
     )
 
 
@@ -306,12 +305,12 @@ def build_slide_6_comparison_matrix(prs):
 
     headers = ["Study", "Train-Time Aug.", "Test-Time SE", "Jointly Trained?", "Dataset & Noise", "Gap / Our Advantage"]
     rows = [
-        ("Ali et al. (2024)", "✔ (Noise + RIR)", "✘ None", "—", "ASVspoof 5", "No SE evaluation; no clean baseline"),
+        ("Ali et al. (2024) [Primary Base]", "✔ (Noise + RIR)", "✘ None", "—", "ASVspoof 5", "Published; no SE eval, no clean baseline"),
         ("Sen et al. (2025)", "✔ (Multi-cond.)", "✘ None", "—", "ASVspoof 2021 DF", "SSL only; does not test SE"),
         ("Wang et al. (2023)", "—", "✔ (U-Net)", "Yes (Joint)", "ASVspoof 2019 LA", "Requires retraining the enhancer"),
         ("TL-SEJ (2024/2025)", "✔ (On-the-fly)", "✔ (U-Net)", "Yes (Joint)", "ASVspoof 2019 LA", "Cannot use off-the-shelf SE"),
         ("Trachu et al. (2025)", "—", "SE Residual Amp.", "No", "ASVspoof 2019 / 21", "Uses SE as artifact amplifier only"),
-        ("Anacin et al. (2026) [Base]", "✘ (Clean only)", "✔ (SEGAN, MetricGAN+)", "No (Independent)", "ASVspoof 2019 LA\n(Additive only)", "No reverb; clean train fails with MetricGAN+"),
+        ("Anacin et al. (2026) [Secondary]", "✘ (Clean only)", "✔ (SEGAN, MetricGAN+)", "No (Independent)", "ASVspoof 2019 LA\n(Additive only)", "Preprint; no RIR, clean train fails w/ SE"),
         ("OURS (Phase 1)", "✔ (MS-SNSD + RIRs)", "✔ (MetricGAN+,\nSepFormer)", "No (Independent,\nOff-the-Shelf)", "ASVspoof 2019 LA\n(0, 10, 20 dB)", "First to pair noise+RIR AASIST with independent SE (22.05% EER)"),
     ]
 
@@ -320,7 +319,7 @@ def build_slide_6_comparison_matrix(prs):
 
     for r_idx, row in enumerate(rows):
         is_ours = (r_idx == 6)
-        is_base = (r_idx == 5)
+        is_base = (r_idx == 0)
         bg = GREEN_BG if is_ours else (GOLD_BG if is_base else (ROW_ALT if r_idx % 2 == 1 else WHITE))
         for c_idx, val in enumerate(row):
             bld = is_ours or (c_idx == 0)
@@ -371,27 +370,81 @@ def renumber_footers(prs):
                         p.text = f"Slide {idx + 1} / {total}"
 
 
+def build_slide_6_comparison_matrix_inplace(slide):
+    clear_slide_body(slide)
+    table_shape = slide.shapes.add_table(8, 6, Inches(0.65), Inches(1.35), Inches(12.03), Inches(3.85))
+    table = table_shape.table
+    widths = [Inches(2.35), Inches(1.55), Inches(2.05), Inches(1.75), Inches(2.05), Inches(2.28)]
+    for idx, w in enumerate(widths):
+        table.columns[idx].width = w
+
+    headers = ["Study", "Train-Time Aug.", "Test-Time SE", "Jointly Trained?", "Dataset & Noise", "Gap / Our Advantage"]
+    rows = [
+        ("Ali et al. (2024) [Primary Base]", "✔ (Noise + RIR)", "✘ None", "—", "ASVspoof 5", "Published; no SE eval, no clean baseline"),
+        ("Sen et al. (2025)", "✔ (Multi-cond.)", "✘ None", "—", "ASVspoof 2021 DF", "SSL only; does not test SE"),
+        ("Wang et al. (2023)", "—", "✔ (U-Net)", "Yes (Joint)", "ASVspoof 2019 LA", "Requires retraining the enhancer"),
+        ("TL-SEJ (2024/2025)", "✔ (On-the-fly)", "✔ (U-Net)", "Yes (Joint)", "ASVspoof 2019 LA", "Cannot use off-the-shelf SE"),
+        ("Trachu et al. (2025)", "—", "SE Residual Amp.", "No", "ASVspoof 2019 / 21", "Uses SE as artifact amplifier only"),
+        ("Anacin et al. (2026) [Secondary]", "✘ (Clean only)", "✔ (SEGAN, MetricGAN+)", "No (Independent)", "ASVspoof 2019 LA\n(Additive only)", "Preprint; no RIR, clean train fails w/ SE"),
+        ("OURS (Phase 1)", "✔ (MS-SNSD + RIRs)", "✔ (MetricGAN+,\nSepFormer)", "No (Independent,\nOff-the-Shelf)", "ASVspoof 2019 LA\n(0, 10, 20 dB)", "First to pair noise+RIR AASIST with independent SE (22.05% EER)"),
+    ]
+
+    for c, h in enumerate(headers):
+        style_cell(table.cell(0, c), h, font_size=10.5, bold=True, color=WHITE, bg_color=NAVY, align=PP_ALIGN.CENTER)
+
+    for r_idx, row in enumerate(rows):
+        is_ours = (r_idx == 6)
+        is_base = (r_idx == 0)
+        bg = GREEN_BG if is_ours else (GOLD_BG if is_base else (ROW_ALT if r_idx % 2 == 1 else WHITE))
+        for c_idx, val in enumerate(row):
+            bld = is_ours or (c_idx == 0)
+            col = GREEN if (is_ours and c_idx in [0, 5]) else (GOLD if (is_base and c_idx == 0) else DARK_TEXT)
+            align = PP_ALIGN.LEFT if c_idx in [0, 4, 5] else PP_ALIGN.CENTER
+            style_cell(table.cell(r_idx + 1, c_idx), val, font_size=9.5, bold=bld, color=col, bg_color=bg, align=align)
+
+    add_bullet_card(
+        slide, Inches(0.65), Inches(5.38), Inches(12.03), Inches(1.55),
+        "Our Novelty & Upgrade Summary",
+        [
+            ("Untested Real-World Setup", "Prior joint SE+CM works (Wang et al., TL-SEJ) require retraining the enhancer; prior independent SE work (Anacin et al., 2026) kept detector training clean."),
+            ("Key Empirical Upgrade", "We are the first to evaluate a noise+RIR-augmented AASIST (n=3 seeds) with off-the-shelf MetricGAN+ & SepFormer—flipping MetricGAN+ from worst (39.73% at 0 dB) to best (22.05% avg EER).")
+        ],
+        accent_color=GREEN, bg_color=GREEN_BG
+    )
+
+
 def main():
     print("=" * 70)
-    print(f"Upgrading {V3_PATH.name} -> {V4_DOWNLOADS.name}...")
+    print(f"Updating {V4_REPO.name} with Primary Base Paper = Ali et al. (2024)...")
     print("=" * 70)
 
-    prs = Presentation(V3_PATH)
-    update_slide_4(prs.slides[3])
-    update_slide_5(prs.slides[4])
-
-    build_slide_6_comparison_matrix(prs)
-    # Move newly added slide (last index 18) to index 5 (Slide 6)
-    move_slide(prs, len(prs.slides) - 1, 5)
+    if V4_REPO.exists():
+        prs = Presentation(V4_REPO)
+        update_slide_4(prs.slides[3])
+        update_slide_5(prs.slides[4])
+        build_slide_6_comparison_matrix_inplace(prs.slides[5])
+    else:
+        prs = Presentation(V3_PATH)
+        update_slide_4(prs.slides[3])
+        update_slide_5(prs.slides[4])
+        build_slide_6_comparison_matrix(prs)
+        move_slide(prs, len(prs.slides) - 1, 5)
 
     renumber_footers(prs)
 
-    prs.save(V4_DOWNLOADS)
-    print(f"✓ Saved v4 to Downloads: {V4_DOWNLOADS}")
-
     V4_REPO.parent.mkdir(parents=True, exist_ok=True)
-    prs.save(V4_REPO)
-    print(f"✓ Saved v4 to Repo:      {V4_REPO}")
+    try:
+        prs.save(V4_REPO)
+        print(f"✓ Saved v4 to Repo:      {V4_REPO}")
+    except PermissionError:
+        v5_repo = V4_REPO.with_name("Audio_Deepfake_Defense_Phase_1_Presentation_v5.pptx")
+        prs.save(v5_repo)
+        print(f"⚠ v4 is open; saved updated deck to Repo: {v5_repo}")
+    try:
+        prs.save(V4_DOWNLOADS)
+        print(f"✓ Saved v4 to Downloads: {V4_DOWNLOADS}")
+    except PermissionError:
+        print(f"⚠ Skipped Downloads (sandbox/locked); file is ready in Repo.")
     print(f"✓ Total slides: {len(prs.slides)}")
     print("=" * 70)
 
