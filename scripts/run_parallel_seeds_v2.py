@@ -16,16 +16,20 @@ Usage:
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tarfile
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import torch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import config
+import common
 
 
 def latest_progress(run_dir: Path) -> str:
@@ -56,6 +60,68 @@ def latest_progress(run_dir: Path) -> str:
     return f"{batch_str}{ep_str}"
 
 
+def stage_local_audio_on_kaggle():
+    """Copy train/dev/train_aug audio off slow /kaggle/input FUSE onto fast local NVMe once."""
+    if not Path("/kaggle/working").exists():
+        return
+    local_stage = Path("/kaggle/working/fast_local")
+    marker = local_stage / ".staged_ok"
+    if marker.exists():
+        print(f"Fast local NVMe audio already staged at {local_stage}")
+        return
+
+    src_train = common.split_dir("train")
+    src_train_flac = src_train / "flac" if (src_train / "flac").exists() else src_train
+    src_dev = common.split_dir("dev")
+    src_dev_flac = src_dev / "flac" if (src_dev / "flac").exists() else src_dev
+
+    # Only needed if reading from slow /kaggle/input
+    if "/kaggle/input" not in str(src_train_flac):
+        return
+
+    print("=" * 70)
+    print("Staging train/dev/aug audio from slow /kaggle/input -> fast local NVMe...")
+    print("(One-time copy so GPUs stay at 80-95% instead of waiting on 6 files/s)")
+    print("=" * 70)
+
+    (local_stage / "train_flac").mkdir(parents=True, exist_ok=True)
+    (local_stage / "aug_flac").mkdir(parents=True, exist_ok=True)
+    (local_stage / "dev" / "flac").mkdir(parents=True, exist_ok=True)
+
+    aug_proto = config.TRAIN_AUG_DIR / "protocol_aug.txt"
+    if not aug_proto.exists() and Path("/kaggle/input").exists():
+        hit = common.find_file_fast("protocol_aug.txt", [Path("/kaggle/input")])
+        if hit:
+            aug_proto = hit
+    src_aug_flac = aug_proto.parent / "flac" if (aug_proto.parent / "flac").exists() else aug_proto.parent
+
+    pairs = []
+    for src_dir, dst_dir in [
+        (src_train_flac, local_stage / "train_flac"),
+        (src_aug_flac, local_stage / "aug_flac"),
+        (src_dev_flac, local_stage / "dev" / "flac"),
+    ]:
+        if src_dir.exists():
+            for f in src_dir.iterdir():
+                if f.is_file() and f.suffix == ".flac":
+                    dst = dst_dir / f.name
+                    if not dst.exists():
+                        pairs.append((f, dst))
+
+    if pairs:
+        t0 = time.time()
+        def _cp(item):
+            s, d = item
+            shutil.copy2(s, d)
+
+        with ThreadPoolExecutor(max_workers=32) as ex:
+            for i, _ in enumerate(ex.map(_cp, pairs), 1):
+                if i % 10000 == 0 or i == len(pairs):
+                    print(f"  Staged {i}/{len(pairs)} files ({time.time() - t0:.0f}s)")
+    marker.write_text("ok\n")
+    print(f"Fast NVMe staging complete -> {local_stage}")
+
+
 def create_backup_zip(out_tag: str, seeds: list):
     """Zip checkpoints and scores for safe session handoff / download."""
     zip_path = config.BASE.parent / f"{out_tag}_backup.zip"
@@ -81,7 +147,7 @@ def main():
     parser.add_argument("--out-tag", type=str, default="B_fp32")
     parser.add_argument("--batch-size", type=int, default=32,
                         help="Safe per-GPU batch size (default: 32; max recommended without LR scaling: 32-48)")
-    parser.add_argument("--workers", type=int, default=6)
+    parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--dev-every", type=int, default=5)
     parser.add_argument("--save-every", type=int, default=5,
                         help="Mid-epoch checkpoint interval in minutes (default: 5)")
@@ -96,6 +162,8 @@ def main():
     num_gpus = torch.cuda.device_count()
     if num_gpus == 0:
         sys.exit("ERROR: No GPU detected.")
+
+    stage_local_audio_on_kaggle()
 
     max_concurrent = min(num_gpus, len(args.seeds))
     workers_per_proc = args.workers if max_concurrent > 1 else config.NUM_WORKERS
