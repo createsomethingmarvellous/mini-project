@@ -87,8 +87,8 @@ def main():
                         help="Mid-epoch checkpoint interval in minutes (default: 5)")
     parser.add_argument("--status-every", type=int, default=120,
                         help="Seconds between status prints to avoid notebook spam (default: 120)")
-    parser.add_argument("--max-hours", type=float, default=11.3,
-                        help="Gracefully stop, save, and zip backup before Kaggle 12h timeout")
+    parser.add_argument("--max-hours", type=float, default=0.0,
+                        help="Optional auto-stop limit in hours (0 = no limit; backup zip still runs on stop/finish)")
     parser.add_argument("--vram-cache-gb", type=float, default=5.0,
                         help="GB of each GPU's VRAM to store raw audio waveforms (default: 5.0)")
     args = parser.parse_args()
@@ -100,11 +100,12 @@ def main():
     max_concurrent = min(num_gpus, len(args.seeds))
     workers_per_proc = args.workers if max_concurrent > 1 else config.NUM_WORKERS
     start_time = time.time()
-    max_sec = args.max_hours * 3600
+    max_sec = args.max_hours * 3600 if args.max_hours > 0 else float("inf")
 
     print("=" * 70)
     print(f"Parallel FP32 Runner | GPUs: {num_gpus} | Slots: {max_concurrent} | Batch/GPU: {args.batch_size}")
-    print(f"Seeds: {args.seeds} | Save every: {args.save_every}m | Auto-backup before: {args.max_hours}h")
+    limit_str = f"{args.max_hours}h" if args.max_hours > 0 else "None (manual stop / until done)"
+    print(f"Seeds: {args.seeds} | Save every: {args.save_every}m | Time limit: {limit_str}")
     print("=" * 70)
 
     pending = list(args.seeds)
