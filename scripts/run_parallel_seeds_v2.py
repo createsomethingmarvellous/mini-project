@@ -41,7 +41,7 @@ def latest_progress(run_dir: Path) -> str:
                 tail = f.read().decode("utf-8", errors="ignore")
             chunks = [c.strip() for c in re.split(r"[\r\n]+", tail) if c.strip()]
             for line in reversed(chunks):
-                if "epoch " in line or "dev eval" in line or "scoring FP32" in line or "final SWA" in line:
+                if any(k in line for k in ("VRAM cache", "epoch ", "dev eval", "scoring FP32", "final SWA")):
                     batch_str = line[:90]
                     break
         except Exception:
@@ -89,6 +89,8 @@ def main():
                         help="Seconds between status prints to avoid notebook spam (default: 120)")
     parser.add_argument("--max-hours", type=float, default=11.3,
                         help="Gracefully stop, save, and zip backup before Kaggle 12h timeout")
+    parser.add_argument("--vram-cache-gb", type=float, default=5.0,
+                        help="GB of each GPU's VRAM to store raw audio waveforms (default: 5.0)")
     args = parser.parse_args()
 
     num_gpus = torch.cuda.device_count()
@@ -125,6 +127,7 @@ def main():
             f'--seed {seed} --out-tag {args.out_tag} '
             f'--batch-size {args.batch_size} --workers {workers_per_proc} '
             f'--dev-every {args.dev_every} --save-every {args.save_every} '
+            f'--vram-cache-gb {args.vram_cache_gb} '
             f'&& "{sys.executable}" scripts/eval_model_v2.py --seed {seed} --tag {args.out_tag}'
         )
         proc = subprocess.Popen(cmd, shell=True, env=env, stdout=lf, stderr=subprocess.STDOUT)

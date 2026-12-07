@@ -21,10 +21,13 @@ import argparse
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 
+import numpy as np
+import soundfile as sf
 import torch
 import torch.nn as nn
 from tqdm import tqdm
@@ -35,6 +38,103 @@ import common
 from common import protocol_path, read_protocol, split_dir
 import aasist_bridge as ab
 from utils import create_optimizer, seed_worker, set_seed
+
+
+def pad_random_gpu(x: torch.Tensor, cut: int = 64600) -> torch.Tensor:
+    """GPU-native equivalent of AASIST pad_random on a 1D float32 tensor."""
+    x_len = x.numel()
+    if x_len > cut:
+        stt = int(torch.randint(0, x_len - cut + 1, (1,)).item())
+        return x[stt: stt + cut]
+    if x_len == cut:
+        return x
+    num_repeats = (cut // x_len) + 1
+    return x.repeat(num_repeats)[:cut]
+
+
+class VRAMAudioCache:
+    """Holds up to N GB of raw float32 training waveforms strictly inside GPU VRAM.
+
+    Lives only in the main GPU process (never passed to DataLoader workers).
+    """
+
+    def __init__(self, keys: list, paths: dict, vram_cache_gb: float, device: str):
+        self.keys = keys
+        self.device = device
+        self.cut = 64600
+        self.pool = None
+        self.offsets = {}  # key -> (start_idx, length)
+        self.cached_keys = set()
+
+        if vram_cache_gb <= 0:
+            return
+
+        free_bytes, _ = torch.cuda.mem_get_info(0)
+        safe_cap_gb = max(0.0, min(vram_cache_gb, (free_bytes / (1024 ** 3)) - 5.5))
+        if safe_cap_gb < 0.5:
+            print(f"Skipping VRAM cache (free VRAM too low: {free_bytes / 1024**3:.1f} GB)")
+            return
+
+        cap_samples = int(safe_cap_gb * (1024 ** 3) // 4)
+        self.pool = torch.empty(cap_samples, dtype=torch.float32, device=device)
+        cursor = 0
+
+        def _read_one(k):
+            arr, _ = sf.read(str(paths[k]), dtype="float32")
+            return k, arr
+
+        print(f"Pre-loading up to {safe_cap_gb:.2f} GB of training audio into GPU VRAM...")
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            for k, arr in tqdm(ex.map(_read_one, self.keys), total=len(self.keys), desc="VRAM cache", unit="file", mininterval=5):
+                n = arr.shape[0]
+                if cursor + n > cap_samples:
+                    break
+                self.pool[cursor: cursor + n].copy_(torch.from_numpy(arr), non_blocking=True)
+                self.offsets[k] = (cursor, n)
+                self.cached_keys.add(k)
+                cursor += n
+        torch.cuda.synchronize()
+        used_gb = (cursor * 4) / (1024 ** 3)
+        print(f"VRAM Cache Ready: {len(self.offsets)}/{len(self.keys)} files cached ({used_gb:.2f} GB VRAM, 0 extra System RAM)")
+
+    def assemble_batch(self, raw_xs, batch_y, cache_idxs):
+        out_x = []
+        for x_cpu, idx in zip(raw_xs, cache_idxs):
+            if idx >= 0:
+                stt, length = self.offsets[self.keys[idx]]
+                out_x.append(pad_random_gpu(self.pool[stt: stt + length], self.cut))
+            else:
+                out_x.append(x_cpu.to(self.device))
+        return torch.stack(out_x, dim=0), batch_y.view(-1).long().to(self.device)
+
+
+class FastHybridTrainSet(torch.utils.data.Dataset):
+    """Pure-CPU DataLoader Dataset: skips disk I/O for files already cached in VRAM."""
+
+    def __init__(self, keys: list, paths: dict, labels: dict, cached_keys: set):
+        self.keys = keys
+        self.paths = paths
+        self.labels = labels
+        self.cached_keys = cached_keys
+        self.cut = 64600
+
+    def __len__(self):
+        return len(self.keys)
+
+    def __getitem__(self, index):
+        key = self.keys[index]
+        label = self.labels[key]
+        if key in self.cached_keys:
+            return None, label, index
+        x, _ = sf.read(str(self.paths[key]))
+        return torch.Tensor(ab.pad_random(x, self.cut)), label, -1
+
+
+def hybrid_collate_fn(batch):
+    xs = [b[0] for b in batch]
+    ys = torch.tensor([b[1] for b in batch], dtype=torch.long)
+    idxs = [b[2] for b in batch]
+    return xs, ys, idxs
 
 
 def training_files(clean_only: bool):
@@ -117,6 +217,8 @@ def main():
                         help="Run Dev eval every N epochs for epochs < 50 (always every 1 epoch for >= 50)")
     parser.add_argument("--save-every", type=int, default=5,
                         help="Mid-epoch checkpoint save interval in minutes (default: 5)")
+    parser.add_argument("--vram-cache-gb", type=float, default=5.0,
+                        help="GB of each GPU's VRAM to cache raw audio waveforms (default: 5.0)")
     args = parser.parse_args()
 
     if not torch.cuda.is_available():
@@ -138,7 +240,9 @@ def main():
     ckpt_path = run_dir / "last_checkpoint.pth"
 
     paths, labels = training_files(clean_only=args.clean)
-    train_set = ab.TrainSet(paths, labels)
+    keys = list(paths)
+    vram_cache = VRAMAudioCache(keys, paths, args.vram_cache_gb, device)
+    train_set = FastHybridTrainSet(keys, paths, labels, vram_cache.cached_keys)
     batches_per_epoch = len(train_set) // bs
 
     def epoch_loader(epoch, start_batch):
@@ -147,10 +251,11 @@ def main():
         order = torch.randperm(len(train_set), generator=gen).tolist()
         order = order[start_batch * bs: batches_per_epoch * bs]
         kwargs = {
-            "pin_memory": True,
+            "pin_memory": False,
             "num_workers": args.workers,
             "worker_init_fn": seed_worker,
             "generator": gen,
+            "collate_fn": hybrid_collate_fn,
         }
         if args.workers > 0:
             kwargs["prefetch_factor"] = 4
@@ -230,9 +335,8 @@ def main():
             unit="batch",
             mininterval=30,
         )
-        for batch_x, batch_y in bar:
-            batch_x = batch_x.to(device)
-            batch_y = batch_y.view(-1).long().to(device)
+        for raw_xs, batch_y, cache_idxs in bar:
+            batch_x, batch_y = vram_cache.assemble_batch(raw_xs, batch_y, cache_idxs)
 
             optimizer.zero_grad()
             _, out = model(batch_x, Freq_aug=args.freq_aug)
@@ -291,7 +395,8 @@ def main():
             sys.exit("ERROR: No SWA weights accumulated.")
         raw_m = get_raw_model(model)
         raw_m.load_state_dict(state["swa"])
-        bn_loader = torch.utils.data.DataLoader(train_set, batch_size=bs, num_workers=args.workers)
+        bn_set = ab.TrainSet(paths, labels)
+        bn_loader = torch.utils.data.DataLoader(bn_set, batch_size=bs, num_workers=args.workers)
         print("Updating BatchNorm statistics for final SWA model ...")
         torch.optim.swa_utils.update_bn(
             tqdm(bn_loader, desc="final SWA", unit="batch", mininterval=30),
