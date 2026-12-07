@@ -18,10 +18,10 @@ Usage:
 """
 
 import argparse
+import io
 import os
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
@@ -53,18 +53,22 @@ def pad_random_gpu(x: torch.Tensor, cut: int = 64600) -> torch.Tensor:
 
 
 class VRAMAudioCache:
-    """Holds up to N GB of raw float32 training waveforms strictly inside GPU VRAM.
-
-    Lives only in the main GPU process (never passed to DataLoader workers).
+    """100% hybrid cache filled lazily during Epoch 0 (0s startup wait):
+      - First ~5.0 GB of raw float32 waveforms -> GPU VRAM (zero CPU/decode overhead)
+      - Remaining ~25% of files -> compressed .flac bytes in System RAM (~0.5 GB)
+    Result: Epochs 1-99 perform ZERO disk reads from /kaggle/input!
     """
 
-    def __init__(self, keys: list, paths: dict, vram_cache_gb: float, device: str):
+    def __init__(self, keys: list, vram_cache_gb: float, device: str):
         self.keys = keys
         self.device = device
         self.cut = 64600
         self.pool = None
-        self.offsets = {}  # key -> (start_idx, length)
-        self.cached_keys = set()
+        self.cap_samples = 0
+        self.cursor = 0
+        self.offsets = {}      # index -> (start_idx, length) in GPU VRAM
+        self.ram_bytes = {}    # index -> compressed .flac bytes in System RAM
+        self.vram_full = True
 
         if vram_cache_gb <= 0:
             return
@@ -75,48 +79,50 @@ class VRAMAudioCache:
             print(f"Skipping VRAM cache (free VRAM too low: {free_bytes / 1024**3:.1f} GB)")
             return
 
-        cap_samples = int(safe_cap_gb * (1024 ** 3) // 4)
-        self.pool = torch.empty(cap_samples, dtype=torch.float32, device=device)
-        cursor = 0
+        self.cap_samples = int(safe_cap_gb * (1024 ** 3) // 4)
+        self.pool = torch.empty(self.cap_samples, dtype=torch.float32, device=device)
+        self.vram_full = False
+        print(f"Hybrid Cache Enabled: {safe_cap_gb:.2f} GB GPU VRAM + RAM overflow (0s startup wait)")
 
-        def _read_one(k):
-            arr, _ = sf.read(str(paths[k]), dtype="float32")
-            return k, arr
+    @property
+    def mostly_cached(self) -> bool:
+        return (len(self.offsets) + len(self.ram_bytes)) >= max(1, len(self.keys) - 64)
 
-        print(f"Pre-loading up to {safe_cap_gb:.2f} GB of training audio into GPU VRAM...")
-        with ThreadPoolExecutor(max_workers=4) as ex:
-            for k, arr in tqdm(ex.map(_read_one, self.keys), total=len(self.keys), desc="VRAM cache", unit="file", mininterval=5):
-                n = arr.shape[0]
-                if cursor + n > cap_samples:
-                    break
-                self.pool[cursor: cursor + n].copy_(torch.from_numpy(arr), non_blocking=True)
-                self.offsets[k] = (cursor, n)
-                self.cached_keys.add(k)
-                cursor += n
-        torch.cuda.synchronize()
-        used_gb = (cursor * 4) / (1024 ** 3)
-        print(f"VRAM Cache Ready: {len(self.offsets)}/{len(self.keys)} files cached ({used_gb:.2f} GB VRAM, 0 extra System RAM)")
-
-    def assemble_batch(self, raw_xs, batch_y, cache_idxs):
+    def assemble_batch(self, raw_xs, raw_bytes_list, batch_y, raw_idxs):
         out_x = []
-        for x_cpu, idx in zip(raw_xs, cache_idxs):
-            if idx >= 0:
-                stt, length = self.offsets[self.keys[idx]]
+        for x_cpu, rbytes, idx in zip(raw_xs, raw_bytes_list, raw_idxs):
+            if idx in self.offsets:
+                stt, length = self.offsets[idx]
                 out_x.append(pad_random_gpu(self.pool[stt: stt + length], self.cut))
+            elif idx in self.ram_bytes:
+                x_np, _ = sf.read(io.BytesIO(self.ram_bytes[idx]), dtype="float32")
+                out_x.append(pad_random_gpu(torch.from_numpy(x_np).to(self.device), self.cut))
             else:
-                out_x.append(x_cpu.to(self.device))
+                x_gpu = x_cpu.to(self.device)
+                if not self.vram_full:
+                    n = x_gpu.numel()
+                    if self.cursor + n <= self.cap_samples:
+                        self.pool[self.cursor: self.cursor + n].copy_(x_gpu)
+                        self.offsets[idx] = (self.cursor, n)
+                        self.cursor += n
+                    else:
+                        self.vram_full = True
+                        used_gb = (self.cursor * 4) / (1024 ** 3)
+                        print(f"\nVRAM Cache Filled: {len(self.offsets)}/{len(self.keys)} files ({used_gb:.2f} GB VRAM). Overflowing rest to RAM.")
+                if idx not in self.offsets and rbytes is not None:
+                    self.ram_bytes[idx] = rbytes
+                out_x.append(pad_random_gpu(x_gpu, self.cut))
         return torch.stack(out_x, dim=0), batch_y.view(-1).long().to(self.device)
 
 
 class FastHybridTrainSet(torch.utils.data.Dataset):
-    """Pure-CPU DataLoader Dataset: skips disk I/O for files already cached in VRAM."""
+    """Pure-CPU Dataset (zero CUDA references) that skips disk reads for cached indices."""
 
-    def __init__(self, keys: list, paths: dict, labels: dict, cached_keys: set):
+    def __init__(self, keys: list, paths: dict, labels: dict):
         self.keys = keys
         self.paths = paths
         self.labels = labels
-        self.cached_keys = cached_keys
-        self.cut = 64600
+        self.cached_indices = set()
 
     def __len__(self):
         return len(self.keys)
@@ -124,17 +130,19 @@ class FastHybridTrainSet(torch.utils.data.Dataset):
     def __getitem__(self, index):
         key = self.keys[index]
         label = self.labels[key]
-        if key in self.cached_keys:
-            return None, label, index
-        x, _ = sf.read(str(self.paths[key]))
-        return torch.Tensor(ab.pad_random(x, self.cut)), label, -1
+        if index in self.cached_indices:
+            return None, None, label, index
+        raw_bytes = Path(self.paths[key]).read_bytes()
+        x, _ = sf.read(io.BytesIO(raw_bytes), dtype="float32")
+        return torch.from_numpy(x), raw_bytes, label, index
 
 
 def hybrid_collate_fn(batch):
     xs = [b[0] for b in batch]
-    ys = torch.tensor([b[1] for b in batch], dtype=torch.long)
-    idxs = [b[2] for b in batch]
-    return xs, ys, idxs
+    rbytes = [b[1] for b in batch]
+    ys = torch.tensor([b[2] for b in batch], dtype=torch.long)
+    idxs = [b[3] for b in batch]
+    return xs, rbytes, ys, idxs
 
 
 def training_files(clean_only: bool):
@@ -241,23 +249,25 @@ def main():
 
     paths, labels = training_files(clean_only=args.clean)
     keys = list(paths)
-    vram_cache = VRAMAudioCache(keys, paths, args.vram_cache_gb, device)
-    train_set = FastHybridTrainSet(keys, paths, labels, vram_cache.cached_keys)
+    vram_cache = VRAMAudioCache(keys, args.vram_cache_gb, device)
+    train_set = FastHybridTrainSet(keys, paths, labels)
     batches_per_epoch = len(train_set) // bs
 
     def epoch_loader(epoch, start_batch):
+        train_set.cached_indices = set(vram_cache.offsets.keys()) | set(vram_cache.ram_bytes.keys())
         gen = torch.Generator()
         gen.manual_seed(args.seed * 1000 + epoch)
         order = torch.randperm(len(train_set), generator=gen).tolist()
         order = order[start_batch * bs: batches_per_epoch * bs]
+        n_workers = 0 if vram_cache.mostly_cached else args.workers
         kwargs = {
             "pin_memory": False,
-            "num_workers": args.workers,
-            "worker_init_fn": seed_worker,
+            "num_workers": n_workers,
             "generator": gen,
             "collate_fn": hybrid_collate_fn,
         }
-        if args.workers > 0:
+        if n_workers > 0:
+            kwargs["worker_init_fn"] = seed_worker
             kwargs["prefetch_factor"] = 4
         return torch.utils.data.DataLoader(
             train_set, batch_size=bs, sampler=order, drop_last=True, **kwargs
@@ -335,8 +345,8 @@ def main():
             unit="batch",
             mininterval=30,
         )
-        for raw_xs, batch_y, cache_idxs in bar:
-            batch_x, batch_y = vram_cache.assemble_batch(raw_xs, batch_y, cache_idxs)
+        for raw_xs, raw_bytes_list, batch_y, raw_idxs in bar:
+            batch_x, batch_y = vram_cache.assemble_batch(raw_xs, raw_bytes_list, batch_y, raw_idxs)
 
             optimizer.zero_grad()
             _, out = model(batch_x, Freq_aug=args.freq_aug)

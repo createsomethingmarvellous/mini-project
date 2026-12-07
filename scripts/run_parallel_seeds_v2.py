@@ -81,7 +81,7 @@ def main():
     parser.add_argument("--out-tag", type=str, default="B_fp32")
     parser.add_argument("--batch-size", type=int, default=32,
                         help="Safe per-GPU batch size (default: 32; max recommended without LR scaling: 32-48)")
-    parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--workers", type=int, default=6)
     parser.add_argument("--dev-every", type=int, default=5)
     parser.add_argument("--save-every", type=int, default=5,
                         help="Mid-epoch checkpoint interval in minutes (default: 5)")
