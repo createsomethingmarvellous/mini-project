@@ -115,6 +115,8 @@ def main():
                         help="Enable Freq_aug (off by default to match AASIST config)")
     parser.add_argument("--dev-every", type=int, default=5,
                         help="Run Dev eval every N epochs for epochs < 50 (always every 1 epoch for >= 50)")
+    parser.add_argument("--save-every", type=int, default=5,
+                        help="Mid-epoch checkpoint save interval in minutes (default: 5)")
     args = parser.parse_args()
 
     if not torch.cuda.is_available():
@@ -214,7 +216,7 @@ def main():
         )
         tmp.replace(ckpt_path)
 
-    save_every = config.SAVE_EVERY_MINUTES * 60
+    save_every = max(1, args.save_every) * 60
     last_save = time.time()
 
     for epoch in range(state["epoch"], conf["num_epochs"]):

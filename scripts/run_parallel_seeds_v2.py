@@ -1,23 +1,25 @@
 """
 Multi-GPU Parallel Seed Runner for Clean FP32 Model B (Standalone).
 
-Uses all available GPUs cleanly without DataParallel sync overhead:
-  - On 2+ GPUs (e.g. Kaggle 2x T4): runs 2 seeds concurrently (1 GPU per seed),
-    and immediately launches the 3rd seed as soon as either GPU finishes.
-  - On 1 GPU (e.g. Colab T4): runs seeds sequentially.
-  - Auto-resumes from existing last_checkpoint.pth (preserving prior progress).
-  - Runs eval_model_v2.py automatically as each seed finishes.
+Features:
+  - Runs 2 seeds concurrently (1 physical GPU per seed, zero DataParallel overhead),
+    and auto-queues the 3rd seed as soon as either GPU finishes.
+  - Shows real batch-level tqdm progress + last finished epoch without infinite spam.
+  - Saves checkpoints every 5 minutes and auto-creates a backup zip before session
+    timeout (--max-hours 11.3 on Kaggle).
 
 Usage:
     python scripts/run_parallel_seeds_v2.py
-    python scripts/run_parallel_seeds_v2.py --seeds 123 42 2024 --batch-size 24 --workers 2
+    python scripts/run_parallel_seeds_v2.py --seeds 123 42 2024 --batch-size 32 --workers 2
 """
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 import torch
@@ -26,39 +28,85 @@ sys.path.insert(0, str(Path(__file__).parent))
 import config
 
 
-def tail_log(log_path: Path) -> str:
-    if not log_path.exists():
-        return "epoch 000 running..."
-    lines = [l.strip() for l in log_path.read_text().splitlines() if l.strip()]
-    return lines[-1] if lines else "epoch 000 running..."
+def latest_progress(run_dir: Path) -> str:
+    """Return compact current batch progress from console.log + last epoch from log.txt."""
+    batch_str = "starting..."
+    console_log = run_dir / "console.log"
+    if console_log.exists():
+        try:
+            with open(console_log, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                f.seek(max(0, size - 4096))
+                tail = f.read().decode("utf-8", errors="ignore")
+            chunks = [c.strip() for c in re.split(r"[\r\n]+", tail) if c.strip()]
+            for line in reversed(chunks):
+                if "epoch " in line or "dev eval" in line or "scoring FP32" in line or "final SWA" in line:
+                    batch_str = line[:90]
+                    break
+        except Exception:
+            pass
+
+    ep_str = ""
+    log_txt = run_dir / "log.txt"
+    if log_txt.exists():
+        lines = [l.strip() for l in log_txt.read_text().splitlines() if l.strip()]
+        if lines:
+            ep_str = f" | Last: {lines[-1].split('(')[0].strip()}"
+    return f"{batch_str}{ep_str}"
+
+
+def create_backup_zip(out_tag: str, seeds: list):
+    """Zip checkpoints and scores for safe session handoff / download."""
+    zip_path = config.BASE.parent / f"{out_tag}_backup.zip"
+    if Path("/kaggle/working").exists():
+        zip_path = Path("/kaggle/working") / f"{out_tag}_backup.zip"
+    count = 0
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for seed in seeds:
+            for root_dir in [config.CHECKPOINT_DIR, config.SCORE_DIR]:
+                d = root_dir / f"{out_tag}_seed{seed}"
+                if d.exists():
+                    for f in d.rglob("*"):
+                        if f.is_file() and f.suffix != ".tmp":
+                            arc = Path(root_dir.name) / d.name / f.relative_to(d)
+                            zf.write(f, arc)
+                            count += 1
+    print(f"Saved session backup ({count} files) -> {zip_path}")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Run 3 seeds across available GPUs in parallel")
     parser.add_argument("--seeds", nargs="+", type=int, default=[123, 42, 2024])
     parser.add_argument("--out-tag", type=str, default="B_fp32")
-    parser.add_argument("--batch-size", type=int, default=24)
-    parser.add_argument("--workers", type=int, default=2,
-                        help="DataLoader workers per GPU process (2/GPU = 4 total on Kaggle)")
+    parser.add_argument("--batch-size", type=int, default=32,
+                        help="Safe per-GPU batch size (default: 32; max recommended without LR scaling: 32-48)")
+    parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--dev-every", type=int, default=5)
+    parser.add_argument("--save-every", type=int, default=5,
+                        help="Mid-epoch checkpoint interval in minutes (default: 5)")
+    parser.add_argument("--status-every", type=int, default=120,
+                        help="Seconds between status prints to avoid notebook spam (default: 120)")
+    parser.add_argument("--max-hours", type=float, default=11.3,
+                        help="Gracefully stop, save, and zip backup before Kaggle 12h timeout")
     args = parser.parse_args()
 
     num_gpus = torch.cuda.device_count()
     if num_gpus == 0:
         sys.exit("ERROR: No GPU detected.")
 
-    # Note: 3 processes on 2 T4 GPUs causes CPU/RAM contention (30 GB RAM, 4 cores),
-    # so we run max 1 process per physical GPU and auto-queue the 3rd seed.
     max_concurrent = min(num_gpus, len(args.seeds))
     workers_per_proc = args.workers if max_concurrent > 1 else config.NUM_WORKERS
+    start_time = time.time()
+    max_sec = args.max_hours * 3600
 
     print("=" * 70)
-    print(f"Parallel FP32 Runner | GPUs: {num_gpus} | Concurrent slots: {max_concurrent}")
-    print(f"Seeds queue: {args.seeds} | Batch/GPU: {args.batch_size} | Workers/GPU: {workers_per_proc}")
+    print(f"Parallel FP32 Runner | GPUs: {num_gpus} | Slots: {max_concurrent} | Batch/GPU: {args.batch_size}")
+    print(f"Seeds: {args.seeds} | Save every: {args.save_every}m | Auto-backup before: {args.max_hours}h")
     print("=" * 70)
 
     pending = list(args.seeds)
-    active = {}  # gpu_id -> (seed, Popen, log_file_handle)
+    active = {}
     finished = []
 
     def launch_next(gpu_id: int):
@@ -67,27 +115,21 @@ def main():
         seed = pending.pop(0)
         run_dir = config.CHECKPOINT_DIR / f"{args.out_tag}_seed{seed}"
         run_dir.mkdir(parents=True, exist_ok=True)
-        console_log = run_dir / "console.log"
-        lf = open(console_log, "a")
+        lf = open(run_dir / "console.log", "a")
 
         env = os.environ.copy()
         env["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
 
-        train_cmd = (
+        cmd = (
             f'"{sys.executable}" scripts/train_model_v2_fp32.py '
             f'--seed {seed} --out-tag {args.out_tag} '
-            f'--batch-size {args.batch_size} --workers {workers_per_proc} --dev-every {args.dev_every} '
+            f'--batch-size {args.batch_size} --workers {workers_per_proc} '
+            f'--dev-every {args.dev_every} --save-every {args.save_every} '
             f'&& "{sys.executable}" scripts/eval_model_v2.py --seed {seed} --tag {args.out_tag}'
         )
-        proc = subprocess.Popen(
-            train_cmd,
-            shell=True,
-            env=env,
-            stdout=lf,
-            stderr=subprocess.STDOUT,
-        )
+        proc = subprocess.Popen(cmd, shell=True, env=env, stdout=lf, stderr=subprocess.STDOUT)
         active[gpu_id] = (seed, proc, lf)
-        print(f"[GPU {gpu_id}] Launched Seed {seed} (train + eval). Log: {console_log}")
+        print(f"[GPU {gpu_id}] Started Seed {seed} (train + eval)")
 
     for gid in range(max_concurrent):
         launch_next(gid)
@@ -102,31 +144,34 @@ def main():
                 if ret is not None:
                     lf.close()
                     del active[gid]
-                    status_str = "SUCCESS" if ret == 0 else f"FAILED (code {ret})"
-                    print(f"\n[GPU {gid}] Seed {seed} finished -> {status_str}")
+                    print(f"\n[GPU {gid}] Seed {seed} finished -> {'SUCCESS' if ret == 0 else f'CODE {ret}'}")
                     finished.append((seed, ret))
-                    launch_next(gid)
+                    if time.time() - start_time < max_sec:
+                        launch_next(gid)
 
-            if active and (time.time() - last_status >= 60):
+            if active and (time.time() - start_time >= max_sec):
+                print(f"\nApproaching {args.max_hours}h session limit — saving & backing up checkpoints...")
+                for gid, (seed, proc, lf) in active.items():
+                    proc.terminate()
+                    lf.close()
+                active.clear()
+                break
+
+            if active and (time.time() - last_status >= args.status_every):
                 last_status = time.time()
-                print(f"\n--- Status Check ({time.strftime('%H:%M:%S')}) ---")
-                for gid, (seed, _, _) in sorted(active.items()):
-                    log_txt = config.CHECKPOINT_DIR / f"{args.out_tag}_seed{seed}" / "log.txt"
-                    print(f"  [GPU {gid} | Seed {seed}] {tail_log(log_txt)}")
-                if pending:
-                    print(f"  Queued next: {pending}")
+                elapsed_h = (time.time() - start_time) / 3600
+                print(f"[{time.strftime('%H:%M:%S')} | {elapsed_h:.2f}h] " + " || ".join(
+                    f"GPU{gid}/S{seed}: {latest_progress(config.CHECKPOINT_DIR / f'{args.out_tag}_seed{seed}')}"
+                    for gid, (seed, _, _) in sorted(active.items())
+                ))
     except KeyboardInterrupt:
-        print("\nInterrupted! Terminating child GPU processes cleanly...")
+        print("\nInterrupted! Stopping GPU processes and saving backup...")
         for gid, (seed, proc, lf) in active.items():
             proc.terminate()
             lf.close()
-        sys.exit(1)
 
-    print("\n" + "=" * 70)
-    print("All queued seeds finished:")
-    for seed, ret in finished:
-        print(f"  Seed {seed}: {'OK' if ret == 0 else f'Exit {ret}'}")
-    print("=" * 70)
+    create_backup_zip(args.out_tag, args.seeds)
+    print("Finished seeds:", finished)
 
 
 if __name__ == "__main__":
